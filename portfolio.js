@@ -12,5 +12,6 @@ var PORTFOLIO_HISTORY = [
     { date: '2026-07-20', mr: 247524, marriott: 192254, ur: 93957, bilt: 38300, note: 'Steady Gold earning' },
     { date: '2026-08-15', mr: 247524, marriott: 202388, ur: 93957, bilt: 38300, note: 'Marriott drift from Bevy spend' },
     { date: '2026-10-01', mr: 293477, marriott: 202998, ur: 94257, bilt: 38300, note: 'Portfolio crosses $10K' },
-    { date: '2026-11-16', mr: 316668, marriott: 202998, ur: 94257, bilt: 38300, note: 'Steady Gold earning' }
+    { date: '2026-11-16', mr: 316668, marriott: 202998, ur: 94257, bilt: 38300, note: 'Steady Gold earning' },
+    { date: '2026-12-15', mr: 343477, marriott: 202998, ur: 94257, bilt: 38300, note: 'MR up 26.8K in a month' }
 ];
