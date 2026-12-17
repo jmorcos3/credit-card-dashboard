@@ -24,6 +24,7 @@
         .points-card .card-name { font-size: 13px; opacity: 0.7; margin-top: 2px; }
         .points-card .pts { font-size: 36px; font-weight: 800; margin: 8px 0; }
         .points-card .val { font-size: 13px; opacity: 0.85; }
+        .points-card .est { font-size: 12px; font-weight: 700; margin: -4px 0 8px; }
 
         .total-bar {
             background: #f0fdf4; border: 2px solid #bbf7d0; border-radius: 12px;
@@ -508,11 +509,13 @@
 
     <!-- ═══════════ YOUR POINTS ═══════════ -->
     <!-- Every [data-pts] / [data-usd] / [data-calc] number is filled from portfolio.js (latest snapshot). -->
+    <!-- [data-est] lines are the weekly estimate in points_feed.json (sync_points.py); hidden when there is none. -->
     <div class="points-grid">
         <div class="points-card chase">
             <div class="card-label">Chase Ultimate Rewards</div>
             <div class="card-name">Freedom Unlimited (...9058)</div>
             <div class="pts" data-pts="ur">94,257</div>
+            <div class="est" data-est="ur" hidden></div>
             <div class="val">~2.0&cent;/pt &bull; Worth <strong data-usd="ur">$1,885</strong> via United</div>
             <div class="val" style="margin-top: 4px; font-size: 11px;">LOCKED until a Sapphire card is open &bull; <span data-calc="urCash">$943</span> as cash today</div>
         </div>
@@ -520,6 +523,7 @@
             <div class="card-label">Amex Membership Rewards</div>
             <div class="card-name">Gold Card (...83000)</div>
             <div class="pts" data-pts="mr">316,668</div>
+            <div class="est" data-est="mr" hidden></div>
             <div class="val">~2.0&cent;/pt &bull; Worth <strong data-usd="mr">$6,333</strong> via airlines</div>
             <div class="val" style="margin-top: 4px; font-size: 11px;">Use for: ANA First Class, Delta One via Virgin Atlantic</div>
         </div>
@@ -527,6 +531,7 @@
             <div class="card-label">Marriott Bonvoy</div>
             <div class="card-name">Earned via Bevy (...41008)</div>
             <div class="pts" data-pts="marriott">202,998</div>
+            <div class="est" data-est="marriott" hidden></div>
             <div class="val">~0.8&cent;/pt &bull; Worth <strong data-usd="marriott">$1,624</strong></div>
             <div class="val" style="margin-top: 4px; font-size: 11px;">Use for: 5 nights Cat 5 Europe (Westin/Renaissance)</div>
         </div>
@@ -543,6 +548,7 @@
         <div>
             <div class="total-label">Total Portfolio Value (at best redemption rates)</div>
             <div class="total-pts"><span data-pts="total">652,223</span> points across 4 currencies &bull; Amex MR <span data-usd="mr">$6,333</span> + Marriott <span data-usd="marriott">$1,624</span> + Chase UR <span data-usd="ur">$1,885</span> + Bilt <span data-usd="bilt">$689</span></div>
+            <div class="total-pts" id="estTotal" style="margin-top: 4px;" hidden></div>
         </div>
         <div class="total-value" data-usd="total">$10,531</div>
     </div>
@@ -1474,6 +1480,41 @@ function fillPage() {
     if (bar) bar.style.width = Math.min(100, Math.round(calc.sapphireElapsed / 48 * 100)) + '%';
 }
 document.addEventListener('DOMContentLoaded', fillPage);
+
+// ═══════════ POINTS EARNED SINCE THE LAST ENTERED BALANCE (estimate) ═══════════
+// points_feed.json is written weekly by sync_points.py from the charges on the linked cards.
+// It is an estimate, shown beside the entered balances and never added into them. A feed
+// worked out from an older snapshot than the latest one in portfolio.js is ignored.
+function loadPointsFeed() {
+    fetch('points_feed.json?t=' + Date.now())
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(feed) {
+            if (!feed || !feed.estimated || feed.since !== LATEST.date) return;
+            function day(iso) {
+                return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            }
+            var pts = 0, usd = 0;
+            CURRENCIES.forEach(function(k) {
+                var n = Math.round(Number(feed.estimated[k]) || 0);
+                if (n <= 0) return;
+                pts += n;
+                usd += n * RATES[k];
+                document.querySelectorAll('[data-est="' + k + '"]').forEach(function(el) {
+                    el.textContent = '+ ~' + fmt(n) + ' earned since ' + day(feed.since) + ' (est.)';
+                    el.hidden = false;
+                });
+            });
+            var total = document.getElementById('estTotal');
+            if (total && pts > 0) {
+                total.textContent = '+ ~' + fmt(pts) + ' points (~$' + fmt(usd) + ') earned since ' + day(feed.since) +
+                    ', not in the balances above. Estimated from linked card charges' +
+                    (feed.through ? ' through ' + day(feed.through) : '') + '.';
+                total.hidden = false;
+            }
+        })
+        .catch(function() {});
+}
+document.addEventListener('DOMContentLoaded', loadPointsFeed);
 
 // ═══════════ LIVE OFFERS LOADER ═══════════
 function loadLiveOffers() {

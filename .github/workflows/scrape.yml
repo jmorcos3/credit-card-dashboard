@@ -34,12 +34,20 @@ jobs:
           GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
         run: python scrape_email.py
 
+      # Points earned on card charges since the last balance in portfolio.js. Skips itself
+      # until the SIMPLEFIN_ACCESS_URL secret exists; a failure leaves last week's file.
+      - name: Estimate points from linked cards
+        continue-on-error: true
+        env:
+          SIMPLEFIN_ACCESS_URL: ${{ secrets.SIMPLEFIN_ACCESS_URL }}
+        run: python sync_points.py
+
       # A successful run of this workflow triggers "Deploy to GitHub Pages" (workflow_run).
       - name: Commit data files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add offers.json offers_email.json history/
+          git add offers.json offers_email.json points_feed.json history/
           if git diff --staged --quiet; then
             echo "Nothing to commit"
             exit 0
