@@ -70,8 +70,8 @@ class Estimate(unittest.TestCase):
     def accounts(self):
         return [account("American Express® Gold Card", "American Express", txn(-100, "JOE'S PIZZA")),
                 account("Marriott Bonvoy Bevy™ Amex® Card", "American Express", txn(-50, "TAXI")),
-                account("TOTAL CHECKING (1561)", "Chase Bank", txn(-900, "RENT")),
-                account("Individual (3043)", "Fidelity Investments", txn(-5000, "BUY"))]
+                account("TOTAL CHECKING (2222)", "Chase Bank", txn(-900, "RENT")),
+                account("Individual (3333)", "Fidelity Investments", txn(-5000, "BUY"))]
 
     def test_cards_are_found_by_bank_and_name_and_nothing_else_is_read(self):
         feed = sp.estimate(self.accounts(), SINCE, today=date(2026, 12, 21))
@@ -87,7 +87,7 @@ class Estimate(unittest.TestCase):
 
     def test_the_public_file_has_points_only(self):
         text = json.dumps(sp.estimate(self.accounts(), SINCE))
-        for private in ("PIZZA", "TAXI", "RENT", "1561", "3043", "Fidelity", "Bonvoy Bevy™", "amount"):
+        for private in ("PIZZA", "TAXI", "RENT", "2222", "3333", "Fidelity", "Bonvoy Bevy™", "amount"):
             self.assertNotIn(private, text)
 
 
@@ -103,28 +103,74 @@ class Snapshot(unittest.TestCase):
 
 
 class Fetch(unittest.TestCase):
-    def test_long_gaps_are_asked_for_in_windows_and_merged(self):
-        calls, real = [], sp._get
+    CONNS = [{"conn_id": "c", "org_name": "American Express"},
+             {"conn_id": "f", "org_name": "Fidelity Investments"}]
+    NAMES = [("a", "Gold Card", "c"), ("corp", "Corporate Gold Card (0000)", "c"),
+             ("brok", "Individual (3333)", "f")]
 
-        def fake(access, start, end):
-            calls.append((start, end))
-            return {"errlist": ["x"] if len(calls) == 1 else [],
-                    "connections": [{"conn_id": "c", "org_name": "American Express"}],
-                    "accounts": [{"id": "a", "name": "Gold Card", "conn_id": "c",
-                                  "transactions": [{"id": "same"}, {"id": f"t{len(calls)}"}]}]}
+    def run_fetch(self, names=None, obey=True):
+        """fetch() against a stand-in bridge. Returns its result and the calls."""
+        calls, real = [], sp._get
+        names = self.NAMES if names is None else names
+
+        def fake(access, start, end, only=None):
+            calls.append((start, end, only))
+            return {"errlist": ["x"] if len(calls) == 2 else [],
+                    "connections": self.CONNS,
+                    "accounts": [{"id": i, "name": n, "conn_id": c,
+                                  "transactions": [] if only is None else
+                                  [{"id": "same"}, {"id": f"{i}{len(calls)}"}]}
+                                 for i, n, c in names if only is None or i in only or not obey]}
         sp._get = fake
         try:
             now = int(datetime(2026, 12, 21, tzinfo=timezone.utc).timestamp())
-            accounts, problems = sp.fetch("k", date(2026, 9, 1), now=now)
+            return sp.fetch("k", date(2026, 9, 1), now=now), calls
         finally:
             sp._get = real
+
+    def test_long_gaps_are_asked_for_in_windows_and_merged(self):
+        (accounts, problems), calls = self.run_fetch()
+        self.assertIsNone(calls[0][2])                      # first, the names only
+        calls = calls[1:]
         self.assertEqual(len(calls), 3)
-        self.assertTrue(all(e - s <= sp.WINDOW_DAYS * 86400 for s, e in calls))
+        self.assertTrue(all(e - s <= sp.WINDOW_DAYS * 86400 for s, e, _ in calls))
         self.assertEqual([calls[i][1] for i in range(2)], [calls[i + 1][0] for i in range(2)])
         self.assertEqual(len(accounts), 1)
         self.assertEqual(accounts[0]["org"], "American Express")
-        self.assertEqual(sorted(t["id"] for t in accounts[0]["transactions"]), ["same", "t1", "t2", "t3"])
+        self.assertEqual(sorted(t["id"] for t in accounts[0]["transactions"]), ["a2", "a3", "a4", "same"])
         self.assertEqual(problems, 1)
+
+    def test_charges_are_asked_for_on_your_cards_only(self):
+        (accounts, _), calls = self.run_fetch()
+        self.assertEqual({tuple(only) for _, _, only in calls[1:]}, {("a",)})
+        self.assertEqual([a["name"] for a in accounts], ["Gold Card"])
+
+    def test_a_bridge_that_sends_other_accounts_anyway_is_not_believed(self):
+        (accounts, _), _ = self.run_fetch(obey=False)
+        self.assertEqual([a["name"] for a in accounts], ["Gold Card"])
+        self.assertNotIn("corp", json.dumps(accounts))
+
+    def test_with_no_card_linked_no_charges_are_asked_for(self):
+        (accounts, _), calls = self.run_fetch(names=self.NAMES[1:])
+        self.assertEqual((accounts, len(calls)), ([], 1))
+
+    def test_a_corporate_card_is_never_one_of_yours(self):
+        for name in ("Corporate Card (0000)", "Corporate Gold Card", "Marriott Bonvoy Corporate Card"):
+            self.assertIsNone(sp.card_for(account(name, "American Express")))
+        self.assertIs(sp.card_for(account("American Express Gold Card (1111)", "American Express")), GOLD)
+
+    def test_requests_name_the_accounts_or_ask_for_no_charges(self):
+        seen, real = [], sp._open
+        sp._open = lambda req, timeout: seen.append(req.full_url) or b"{}"
+        try:
+            sp._get("https://u:p@beta-bridge.simplefin.org/simplefin", 1, 2)
+            sp._get("https://u:p@beta-bridge.simplefin.org/simplefin", 1, 2, only=["ACT 1", "ACT-2"])
+        finally:
+            sp._open = real
+        self.assertIn("balances-only=1", seen[0])
+        self.assertNotIn("account=", seen[0])
+        self.assertIn("account=ACT+1&account=ACT-2", seen[1])
+        self.assertNotIn("balances-only", seen[1])
 
     def test_the_key_only_goes_to_simplefin(self):
         for bad in ("https://user:pw@evil.example/simplefin", "http://user:pw@beta-bridge.simplefin.org/simplefin",
