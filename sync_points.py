@@ -11,6 +11,10 @@ multiplies each by that card's earn rate, and writes the totals. The page
 shows them next to the entered balances as an estimate; portfolio.js is never
 edited here, and the next balance you enter starts the estimate again.
 
+Only the cards in CARDS are read. The job first asks SimpleFIN for the list
+of account names, then asks for charges on those cards alone, so no other
+account's activity (a bank account, a corporate card) is ever downloaded.
+
 This repo and its site are public. Only point totals are written to
 points_feed.json: no dollar amounts, merchants, dates of purchases or account
 names. The job's log is public too, so it prints card names from the list
@@ -79,6 +83,8 @@ CATEGORIES = [
 # The card network's own merchant code, where the feed has one, beats the text.
 MCC = {"5811": "dining", "5812": "dining", "5813": "dining", "5814": "dining",
        "5411": "groceries", "4511": "flights", "5912": "drugstore"}
+# Never read, whatever else its name matches: the employer's card is not yours.
+NOT_MINE = re.compile(r"corporate", re.I)
 PAYMENT = re.compile(r"payment|thank you|autopay|auto pay|online pmt", re.I)
 NO_POINTS = re.compile(r"interest charge|late fee|annual fee|membership fee|foreign transaction fee|"
                        r"finance charge", re.I)
@@ -145,14 +151,18 @@ def claim(token):
     return access
 
 
-def _get(access, start, end):
+def _get(access, start, end, only=None):
+    """One request. With `only` (account ids), the charges on those accounts
+    and no others; without it, the list of accounts with no charges at all."""
     try:
         u = _check_url(access)
     except SyncError:
         raise SyncError(f"the {SECRET} secret is not a SimpleFIN access URL") from None
     if not u.username or not u.password:
         raise SyncError(f"the {SECRET} secret has no key in it")
-    query = urllib.parse.urlencode({"version": "2", "start-date": start, "end-date": end})
+    query = urllib.parse.urlencode(
+        {"version": "2", "start-date": start, "end-date": end,
+         **({"account": list(only)} if only else {"balances-only": "1"})}, doseq=True)
     cred = f"{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password)}"
     req = urllib.request.Request(
         f"https://{u.hostname}{u.path.rstrip('/')}/accounts?{query}",
@@ -172,29 +182,36 @@ def _get(access, start, end):
     return data
 
 
-def fetch(access, since, now=None):
-    """Everything posted after `since` (a date), asked for in windows the
-    bridge accepts and merged into one reply."""
-    now = int(now or time.time())
-    start = int(datetime(since.year, since.month, since.day, tzinfo=timezone.utc).timestamp()) + 86400
-    merged, problems = {}, 0
-    while True:
-        end = min(start + WINDOW_DAYS * 86400, now + 86400)
-        data = _get(access, start, end)
-        problems = max(problems, len(data.get("errlist") or []))
-        conns = {c.get("conn_id"): c for c in data.get("connections") or [] if isinstance(c, dict)}
-        for a in data.get("accounts") or []:
-            if not isinstance(a, dict):
-                continue
+def _named(data):
+    """Each account in a reply, with the bank it belongs to."""
+    conns = {c.get("conn_id"): c for c in data.get("connections") or [] if isinstance(c, dict)}
+    for a in data.get("accounts") or []:
+        if isinstance(a, dict):
             conn = conns.get(a.get("conn_id")) or {}
             org = a.get("org") if isinstance(a.get("org"), dict) else {}
-            kept = merged.setdefault(a.get("id"), {
-                "name": str(a.get("name") or ""),
-                "org": str(conn.get("org_name") or conn.get("name") or org.get("name") or ""),
-                "transactions": {}})
-            for t in a.get("transactions") or []:
-                if isinstance(t, dict):
-                    kept["transactions"][t.get("id")] = t
+            yield a, {"name": str(a.get("name") or ""),
+                      "org": str(conn.get("org_name") or conn.get("name") or org.get("name") or "")}
+
+
+def fetch(access, since, now=None):
+    """Charges posted after `since` (a date) on the cards in CARDS, asked for
+    in windows the bridge accepts and merged into one reply. No other
+    account's charges are requested, or kept if the bridge sends them anyway."""
+    now = int(now or time.time())
+    listing = _get(access, now, now + 86400)
+    problems = len(listing.get("errlist") or [])
+    merged = {a.get("id"): {**who, "transactions": {}}
+              for a, who in _named(listing) if a.get("id") and card_for(who)}
+    start = int(datetime(since.year, since.month, since.day, tzinfo=timezone.utc).timestamp()) + 86400
+    while merged:
+        end = min(start + WINDOW_DAYS * 86400, now + 86400)
+        data = _get(access, start, end, only=sorted(merged))
+        problems = max(problems, len(data.get("errlist") or []))
+        for a, _ in _named(data):
+            if a.get("id") in merged:
+                for t in a.get("transactions") or []:
+                    if isinstance(t, dict):
+                        merged[a["id"]]["transactions"][t.get("id")] = t
         if end > now:
             break
         start = end
@@ -230,6 +247,8 @@ def category(txn):
 
 
 def card_for(account):
+    if NOT_MINE.search(account["name"]):
+        return None
     for card in CARDS:
         if card["org"] in account["org"].lower() and re.search(card["match"], account["name"], re.I):
             return card
